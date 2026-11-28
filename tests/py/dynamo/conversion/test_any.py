@@ -187,6 +187,28 @@ class TestAnyConverter(DispatchTestCase):
             inputs,
         )
 
+    @parameterized.expand(
+        [
+            (
+                "int64_min",
+                lambda x: torch.ops.aten.any.dim(x, 1),
+                torch.tensor([[-(2**63), 0], [0, 0]]),
+            ),
+            # An int32 product is int64, here exactly -2**63.
+            (
+                "int32_product",
+                lambda x: torch.ops.aten.any.dim(torch.ops.aten.prod.dim_int(x, 1), 0),
+                torch.tensor([[-(2**31), 2**16, 2**16], [0, 1, 1]], dtype=torch.int32),
+            ),
+        ]
+    )
+    def test_any_of_int64_min(self, _, op, x):
+        class Any(nn.Module):
+            def forward(self, x):
+                return op(x)
+
+        self.run_test(Any(), [x])
+
 
 class TestAnyConverterDynamic(DispatchTestCase):
     @parameterized.expand(
