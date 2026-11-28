@@ -46,6 +46,7 @@ from torch_tensorrt.dynamo.conversion.converter_utils import (
     get_node_name,
     get_trt_tensor,
     makes_uint8_tensor,
+    node_dtype,
     to_torch,
     widen_uint8,
     wrap_to_uint8,
@@ -834,7 +835,7 @@ class TRTInterpreter(torch.fx.Interpreter):  # type: ignore[misc]
             makes_uint8_tensor(self._cur_node)
             and self._cur_node.target not in _UINT8_VALUE_PICKING_OPS
             and any(
-                getattr(arg.meta.get("val"), "dtype", None) == torch.uint8
+                node_dtype(arg) == torch.uint8
                 and isinstance(self.env.get(arg), trt.ITensor)
                 and self.env[arg].dtype != trt.uint8
                 for arg in self._cur_node.all_input_nodes
