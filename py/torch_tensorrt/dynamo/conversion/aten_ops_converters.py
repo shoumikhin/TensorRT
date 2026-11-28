@@ -51,7 +51,9 @@ from torch_tensorrt.dynamo.conversion.converter_utils import (
     cast_trt_tensor,
     enforce_tensor_types,
     get_positive_dim,
+    is_cpu_scalar,
     is_only_operator_on_placeholder,
+    node_dtype,
 )
 from torch_tensorrt.dynamo.utils import DYNAMIC_DIM, extract_var_range_info
 
@@ -510,7 +512,15 @@ def aten_ops_fmod(
     kwargs: Dict[str, Argument],
     name: str,
 ) -> Union[TRTTensor, Sequence[TRTTensor]]:
-    return impl.elementwise.fmod(ctx, target, SourceIR.ATEN, name, args[0], args[1])
+    return impl.elementwise.fmod(
+        ctx,
+        target,
+        SourceIR.ATEN,
+        name,
+        args[0],
+        args[1],
+        output_dtype=node_dtype(ctx.current_node),
+    )
 
 
 @dynamo_tensorrt_converter(torch.ops.aten.grid_sampler, supports_dynamic_shapes=True)
@@ -3452,6 +3462,7 @@ def aten_ops_div(
             name,
             args[0],
             args[1],
+            output_dtype=node_dtype(ctx.current_node),
         )
     elif rounding_mode == "trunc":
         return impl.elementwise.trunc_div(
@@ -3461,6 +3472,8 @@ def aten_ops_div(
             name,
             args[0],
             args[1],
+            output_dtype=node_dtype(ctx.current_node),
+            divisor_is_cpu_scalar=is_cpu_scalar(ctx.current_node.args[1]),
         )
     else:
         raise RuntimeError(
@@ -3532,6 +3545,7 @@ def aten_ops_floor_div(
         name,
         args[0],
         args[1],
+        output_dtype=node_dtype(ctx.current_node),
     )
 
 
@@ -5669,6 +5683,7 @@ def aten_ops_remainder(
         name,
         args[0],
         args[1],
+        output_dtype=node_dtype(ctx.current_node),
     )
 
 
