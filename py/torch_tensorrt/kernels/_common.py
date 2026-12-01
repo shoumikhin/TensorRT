@@ -77,6 +77,50 @@ AOT_MAX_SHARED_MEM = 48 * 1024
 AOT_SHARED_MEM_ISSUE = "https://github.com/pytorch/TensorRT/issues/5010"
 
 
+def make_pointer_aot_fn(
+    op_name: str,
+    layout: Any,
+    grid: Callable[..., Any],
+    block: Tuple[int, int, int],
+    shared_mem: int,
+    extra_args_fn: Optional[Callable[..., Any]],
+    check_target: Callable[[], None],
+    *,
+    frontend: str,
+) -> Callable[..., Any]:
+    """Build a checked launch for the pointer / i32 / pointer AOT convention.
+
+    In this release the grid and scalar checks are ``_triton``'s, which name the
+    op as a ``triton_op`` whatever ``frontend`` says.
+    """
+    import tensorrt.plugin as trtp
+    from torch_tensorrt.kernels import _triton
+
+    def aot_fn(inputs: Any, outputs: Any, _tactic: int) -> Any:
+        check_target()
+        dims = _triton.validate_launch_grid(op_name, grid(inputs, outputs))
+        dims += (1,) * (3 - len(dims))
+        launch = trtp.KernelLaunchParams(
+            grid_x=dims[0],
+            grid_y=dims[1],
+            grid_z=dims[2],
+            block_x=block[0],
+            block_y=block[1],
+            block_z=block[2],
+            shared_mem=shared_mem,
+        )
+        values = [] if extra_args_fn is None else extra_args_fn(inputs, outputs)
+        extras = _triton.make_symint32_args(op_name, layout.scalars, values)
+        return launch, extras
+
+    return check_aot_dtypes(
+        op_name,
+        aot_fn,
+        [param.dtype for param in layout.inputs],
+        [param.dtype for param in layout.outputs],
+    )
+
+
 def shared_mem_limit_message(shared_mem: int, max_shared_mem: int) -> str:
     """Say why a launch with ``shared_mem`` bytes of dynamic shared memory fails."""
     return (
