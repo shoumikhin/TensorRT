@@ -319,27 +319,27 @@ def test_cutile_selected_compiler_version(monkeypatch):
 def test_driver_verification_fails_closed(monkeypatch):
     from cuda.bindings import driver as cuda
 
-    from torch_tensorrt.kernels import _cutile
+    from torch_tensorrt.kernels import _common, _cutile
 
     monkeypatch.setattr(
-        _cutile,
-        "_load_ptx",
-        lambda ptx, kernel_name: cuda.CUresult.CUDA_ERROR_INVALID_PTX,
+        _common,
+        "load_ptx",
+        lambda ptx, kernel_name: (cuda.CUresult.CUDA_ERROR_INVALID_PTX, 0),
     )
     with pytest.raises(RuntimeError, match="could not load PTX ISA 9.3"):
         _cutile.verify_driver_accepts_ptx("ns::op", "k", FAKE_PTX)
 
     monkeypatch.setattr(
-        _cutile,
-        "_load_ptx",
-        lambda ptx, kernel_name: cuda.CUresult.CUDA_SUCCESS,
+        _common,
+        "load_ptx",
+        lambda ptx, kernel_name: (cuda.CUresult.CUDA_SUCCESS, 0),
     )
     assert _cutile.verify_driver_accepts_ptx("ns::op", "k", FAKE_PTX) is None
 
     def _broken(_ptx, _kernel_name):
         raise RuntimeError("driver unavailable")
 
-    monkeypatch.setattr(_cutile, "_load_ptx", _broken)
+    monkeypatch.setattr(_common, "load_ptx", _broken)
     with pytest.raises(RuntimeError, match="refusing to embed unchecked code"):
         _cutile.verify_driver_accepts_ptx("ns::op", "k", FAKE_PTX)
 

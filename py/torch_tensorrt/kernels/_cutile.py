@@ -708,28 +708,6 @@ def validate_cutile_toolchain(op_name: str) -> Tuple[int, int]:
     return driver
 
 
-def _load_ptx(ptx: str, kernel_name: str) -> Any:
-    """Ask the driver to JIT the module and resolve its expected entry."""
-    try:
-        from cuda.bindings import driver as cuda
-    except ImportError:  # cuda-python < 12.8
-        from cuda import cuda
-
-    # cuModuleLoadData needs a current context. Asking PyTorch for its current
-    # stream establishes the primary context without allocating a tensor.
-    torch.cuda.init()
-    torch.cuda.current_stream()
-
-    err, module = cuda.cuModuleLoadData(ptx.encode("utf-8"))
-    if err != cuda.CUresult.CUDA_SUCCESS:
-        return err
-    try:
-        err, _function = cuda.cuModuleGetFunction(module, kernel_name.encode())
-    finally:
-        cuda.cuModuleUnload(module)
-    return err
-
-
 def verify_driver_accepts_ptx(op_name: str, kernel_name: str, ptx: str) -> None:
     """Fail unless the running driver JITs the exact PTX that will be embedded.
 
@@ -751,7 +729,7 @@ def verify_driver_accepts_ptx(op_name: str, kernel_name: str, ptx: str) -> None:
         from cuda import cuda
 
     try:
-        err = _load_ptx(ptx, kernel_name)
+        err, _ = _common.load_ptx(ptx, kernel_name)
     except Exception as exc:  # pragma: no cover - environment dependent
         raise RuntimeError(
             f"cutile_op '{op_name}' could not verify the PTX for kernel "
