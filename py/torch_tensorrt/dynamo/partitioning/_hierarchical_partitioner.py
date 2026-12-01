@@ -32,6 +32,10 @@ from torch_tensorrt.dynamo.conversion._ConverterRegistry import (
     with_new_validator_state,
 )
 from torch_tensorrt.dynamo.conversion.converter_utils import makes_uint8_tensor
+from torch_tensorrt.dynamo.partitioning.common import (
+    add_sort_key_fusions,
+    sort_keys_supported,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -92,7 +96,16 @@ class BackendOpSupportTester(ops.OperatorSupportBase):  # type: ignore
                 and (
                     backend_name != TRT_BACKEND_NAME
                     or node.op == "get_attr"
-                    or (node in CONVERTERS and not makes_uint8_tensor(node))
+                    or (
+                        node in CONVERTERS
+                        and not makes_uint8_tensor(node)
+                        # The key ops of a stable sort come earlier in the graph, so they
+                        # already have their backend.
+                        and sort_keys_supported(
+                            node,
+                            lambda n: getattr(n, "backend", None) == TRT_BACKEND_NAME,
+                        )
+                    )
                 )
                 and node_name not in self.torch_executed_ops
                 and node.target not in self.torch_executed_ops
@@ -202,6 +215,11 @@ class HierarchicalAdjacencyPartitioner(_SplitterBase):  # type: ignore
             self.fusions = {}
         else:
             self.fusions = FxNetAccFusionsFinder(module, set(self.acc_nodes))()
+        # A converted stable sort stays in the TensorRT block of the ops that make its keys.
+        add_sort_key_fusions(
+            self.fusions,
+            (n for n in self.acc_nodes if n.backend == TRT_BACKEND_NAME),
+        )
 
         # Modify deps to add more deps for fused nodes
         self.deps = self.find_deps()

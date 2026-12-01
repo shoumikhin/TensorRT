@@ -69,6 +69,7 @@ from torch.fx.passes.tools_common import CALLABLE_NODE_OPS
 from torch_tensorrt.dynamo.partitioning._atomic_subgraphs import (
     get_node_in_fusion_pattern,
 )
+from torch_tensorrt.dynamo.partitioning.common import sort_key_group
 
 logger = logging.getLogger(__name__)
 
@@ -222,6 +223,11 @@ class ResourcePartitioner(_SplitterBase):  # type: ignore
             getitems = {u for u in node.users if u.target == operator.getitem}
             if getitems:
                 self.fusion_patterns.setdefault(node, set()).update(getitems | {node})
+            # A split can fall after any node of a sort_key_group, so each one carries it.
+            sort_group = sort_key_group(node)
+            if sort_group is not None:
+                for n in sort_group:
+                    self.fusion_patterns.setdefault(n, set()).update(sort_group)
 
         return subgraphs
 
@@ -576,6 +582,8 @@ class ResourcePartitioner(_SplitterBase):  # type: ignore
                     node.op == "call_function"
                     and not node.is_impure()  # random, in place, or an assert
                     and not str(node.target).startswith(COLLECTIVE_OP_PREFIXES)
+                    # A copy of a converted sort could be cut off from the ops that make its keys.
+                    and sort_key_group(node) is None
                     and all(input_only[i] for i in node._input_nodes)
                 )
 

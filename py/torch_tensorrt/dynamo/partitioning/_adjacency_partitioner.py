@@ -33,8 +33,10 @@ from torch_tensorrt.dynamo.partitioning._global_partitioner import (
     TorchTensorRTOperatorSupport,
 )
 from torch_tensorrt.dynamo.partitioning.common import (
+    add_sort_key_fusions,
     get_node_module_types,
     node_in_torch_executed_module,
+    sort_keys_supported,
 )
 from torch_tensorrt.dynamo.utils import to_torch_device
 
@@ -57,6 +59,8 @@ class OpSupportTester(ops.OperatorSupportBase):  # type: ignore
         # Keep impure refusals out of the counters used to decide full support.
         self.fallback_operators: Dict[str, int] = {}
         self.fallback_reasons: Dict[str, Set[str]] = {}
+        self.node_support: Dict[str, bool] = {}
+        self.node_reasons: Dict[str, Set[str]] = {}
         self.torch_executed_ops = torch_executed_ops
         self._non_target_device_cache: Dict[torch.fx.Node, bool] = {}
         self.torch_executed_modules = torch_executed_modules
@@ -64,6 +68,7 @@ class OpSupportTester(ops.OperatorSupportBase):  # type: ignore
     def _record_fallback(
         self, node: torch.fx.Node, node_name: str, reason: str
     ) -> None:
+        self.node_reasons.setdefault(node.name, set()).add(reason)
         # Structural nodes must not make a fully supported graph report fallback.
         if node.op in CALLABLE_NODE_OPS:
             self.fallback_operators[node_name] = (
@@ -72,6 +77,13 @@ class OpSupportTester(ops.OperatorSupportBase):  # type: ignore
             self.fallback_reasons.setdefault(node_name, set()).add(reason)
 
     def is_node_supported(
+        self, submodules: Dict[str, torch.nn.Module], node: torch.fx.Node
+    ) -> bool:
+        supported = self._is_node_supported(submodules, node)
+        self.node_support[node.name] = supported
+        return supported
+
+    def _is_node_supported(
         self, submodules: Dict[str, torch.nn.Module], node: torch.fx.Node
     ) -> bool:
         node_name = ConverterRegistry.qualified_name_or_str(node.target)
@@ -148,6 +160,17 @@ class OpSupportTester(ops.OperatorSupportBase):  # type: ignore
                 node,
                 node_name,
                 "data-dependent output shape (fallback_data_dependent_ops=True)",
+            )
+            return False
+
+        if not sort_keys_supported(
+            node, lambda n: self.node_support.get(n.name, False)
+        ):
+            self.unsupported_operators[node_name] = (
+                self.unsupported_operators.get(node_name, 0) + 1
+            )
+            self._record_fallback(
+                node, node_name, "a key op of the stable sort runs in PyTorch"
             )
             return False
 
@@ -279,6 +302,8 @@ class TRTPartitioner(_SplitterBase):  # type: ignore
                 self.fusions = {}
             else:
                 self.fusions = FxNetAccFusionsFinder(module, set(self.acc_nodes))()
+            # A converted stable sort stays in the engine of the ops that make its keys.
+            add_sort_key_fusions(self.fusions, self.acc_nodes)
 
             # Modify deps to add more deps for fused nodes
             self.deps = self.find_deps()
