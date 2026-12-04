@@ -2699,6 +2699,24 @@ def aten_ops_amin(
     )
 
 
+def _sum_over_an_empty_dim(node: Node, input_meta: torch.Tensor) -> bool:
+    """impl.reduce.sum builds a sum over a dim of size 0 as zeros, with no reduce layer."""
+    if node.target not in (torch.ops.aten.sum.default, torch.ops.aten.sum.dim_IntList):
+        return False
+    rank = len(input_meta.shape)
+    dim = args_bounds_check(node.args, 1, replacement=None)
+    # Read dim as impl.reduce.sum does: one int, a list, or None or [] for every dim.
+    if dim is None or (isinstance(dim, (tuple, list)) and len(dim) == 0):
+        dim = tuple(range(rank))
+    reduced = get_positive_dim(dim, rank)
+    if isinstance(reduced, int):
+        reduced = (reduced,)
+    return any(
+        isinstance(input_meta.shape[d], int) and input_meta.shape[d] == 0
+        for d in reduced
+    )
+
+
 def sum_prod_validator(
     node: Node, settings: Optional[CompilationSettings] = None
 ) -> bool:
@@ -2723,6 +2741,7 @@ def sum_prod_validator(
         and not input_meta.dtype.is_floating_point
         # A dynamic size is a SymInt, which is not compared here.
         and any(isinstance(size, int) and size == 0 for size in input_meta.shape)
+        and not _sum_over_an_empty_dim(node, input_meta)
     ):
         _LOGGER.debug(f"{node.target} of an empty integer input is not supported")
         return False

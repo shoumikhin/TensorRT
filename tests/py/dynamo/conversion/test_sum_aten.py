@@ -14,7 +14,7 @@ from torch_tensorrt.dynamo.conversion import converter_utils
 from torch_tensorrt.dynamo.conversion.aten_ops_converters import sum_prod_validator
 from torch_tensorrt.dynamo.conversion.converter_utils import reads_int8_or_int16_sum
 
-from .harness import DispatchTestCase
+from .harness import DispatchTestCase, skip_if_trt_rtx_turing
 
 
 class TestSumConverter(DispatchTestCase):
@@ -443,6 +443,26 @@ class TestSumConverter(DispatchTestCase):
         self.assertFalse(sum_prod_validator(total))
         self.assertTrue(reads_int8_or_int16_sum(add))
 
+    @parameterized.expand(
+        [
+            ("dim_1", 1, True),
+            ("dim_minus_1", -1, True),
+            ("dim_0_over_a_nonempty_dim", 0, False),
+            ("uint8_dim_1", 1, True, torch.uint8),
+        ]
+    )
+    def test_empty_int_sum_with_one_int_dim(self, _, dim, supported, dtype=torch.int32):
+        # The dim of sum.dim_IntList can be one int. Only a sum over the empty dim is
+        # built as zeros.
+        class Sum(nn.Module):
+            def forward(self, x):
+                return torch.ops.aten.sum.dim_IntList(x, dim)
+
+        graph = torch.fx.symbolic_trace(Sum())
+        ShapeProp(graph).propagate(torch.ones(2, 0, dtype=dtype))
+        (total,) = (n for n in graph.graph.nodes if n.op == "call_function")
+        self.assertEqual(sum_prod_validator(total), supported)
+
     def test_int8_sum_guard_reads_the_dtype_argument(self):
         # With no metadata, the dtype argument still keeps an int8 sum in PyTorch.
         graph = torch.fx.Graph()
@@ -554,6 +574,79 @@ class TestSumConverter(DispatchTestCase):
             torch.export.export(model, (x,)), arg_inputs=[x], min_block_size=1
         )
         torch.testing.assert_close(compiled(x), model(x), rtol=0, atol=0)
+
+    @parameterized.expand(
+        [
+            ((3, 0), -1, False, torch.bool),
+            ((3, 0), -1, True, torch.bool),
+            ((0, 4), [0, 1], False, torch.bool),
+            ((3, 0), None, False, torch.bool),
+            ((3, 0), -1, False, torch.int32),
+            ((3, 0), -1, False, torch.int64),
+            ((3, 0), -1, False, torch.bfloat16),
+        ]
+    )
+    def test_sum_empty(self, input_shape, dim, keep_dims, dtype):
+        if dtype == torch.bfloat16:
+            skip_if_trt_rtx_turing(self, "bfloat16")
+
+        class Sum(nn.Module):
+            def forward(self, x):
+                return torch.ops.aten.sum.dim_IntList(x, dim, keep_dims)
+
+        inputs = [torch.zeros(input_shape, dtype=dtype)]
+        self.run_test(
+            Sum(),
+            inputs,
+        )
+
+    @parameterized.expand([(torch.float32,), (torch.float16,)])
+    def test_sum_empty_fused(self, dtype):
+        if dtype == torch.float32:
+            skip_if_trt_rtx_turing(self, "aten.mm (an FP32 GEMM)")
+
+        # TensorRT fails to build this float reduce when it fuses it with the matmul.
+        class MmOfSum(nn.Module):
+            def forward(self, e, w):
+                return torch.ops.aten.mm.default(
+                    torch.ops.aten.sum.dim_IntList(e, [2], False), w
+                )
+
+        inputs = [torch.zeros((2, 4, 0), dtype=dtype), torch.randn(4, 3, dtype=dtype)]
+        self.run_test(
+            MmOfSum(),
+            inputs,
+        )
+
+    @parameterized.expand(
+        [
+            ((1, 0), (3, 0), (8, 0), 1),
+            ((0, 1), (0, 3), (0, 8), 0),
+        ]
+    )
+    def test_sum_empty_dynamic_shape(self, min_shape, opt_shape, max_shape, dim):
+        class Sum(nn.Module):
+            def forward(self, x):
+                return torch.ops.aten.sum.dim_IntList(x, [dim], False)
+
+        model = Sum()
+        input_spec = Input(
+            dtype=torch.bool,
+            min_shape=min_shape,
+            opt_shape=opt_shape,
+            max_shape=max_shape,
+        )
+        trt_model = torch_tensorrt.compile(
+            model,
+            ir="dynamo",
+            inputs=[input_spec],
+            min_block_size=1,
+            require_full_compilation=True,
+        )
+        # The harness runs only the max shape, so check every profile shape here.
+        for shape in (min_shape, opt_shape, max_shape):
+            x = torch.zeros(shape, dtype=torch.bool).cuda()
+            torch.testing.assert_close(trt_model(x), model(x))
 
 
 class TestPrimsSumConverter(DispatchTestCase):
