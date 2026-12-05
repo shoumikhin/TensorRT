@@ -1128,20 +1128,26 @@ class TestSortStableCompile(TestCase):
                 self._compile(Routing().eval().cuda(), [scores])
 
     def test_range_the_engine_cannot_confirm(self):
-        # The TopK layer that makes the keys may not be found, or may have a dynamic size.
+        # An Input wider than the export makes the size of the TopK layer dynamic, so the keys
+        # can pass the range recorded from the export.
         class Routing(nn.Module):
             def forward(self, scores):
                 return scores.argmax(-1).argsort(stable=True)
 
-        mod = Routing().eval().cuda()
-        scores = torch.randn(64, 8).cuda()
-        with mock.patch(
-            "torch_tensorrt.dynamo.conversion.impl.topk.index_source_size",
-            return_value=None,
+        scores = torch.randn(4, 8).cuda()
+        program = torch.export.export(Routing().eval().cuda(), (scores,))
+        with self.assertRaisesRegex(
+            Exception,
+            r"\[0, 8\).*cannot be found with a static size.*matching dynamic dims.*"
+            r"torch\.ops\.aten\.sort\.stable",
         ):
-            trt_mod, in_pytorch = self._compile(mod, [scores])
-        self.assertEqual(in_pytorch, [])
-        torch.testing.assert_close(trt_mod(scores), mod(scores), rtol=0, atol=0)
+            torch_tensorrt.dynamo.convert_exported_program_to_serialized_trt_engine(
+                program,
+                arg_inputs=[
+                    Input(min_shape=(4, 8), opt_shape=(4, 8), max_shape=(4, 16))
+                ],
+                min_block_size=1,
+            )
 
     def test_long_routing_sort(self):
         # 5000 tokens times top-8 of 128 experts: 40,000 keys and more than 2**22 counts.

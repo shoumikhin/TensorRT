@@ -5145,17 +5145,22 @@ def aten_ops_sort_stable(
     kwargs: Dict[str, Argument],
     name: str,
 ) -> Union[TRTTensor, Sequence[TRTTensor]]:
-    # Keys past the range would be clamped into it, which gives an order that is not sorted. So
-    # check the range against the TopK layer that makes the keys in this engine. The validator
-    # found the op that makes them in this engine, so the recorded range holds when that layer
-    # cannot be found or its size is dynamic.
+    # Keys past the range would give an order that is not sorted. So the range must match the
+    # TopK layer that makes the keys in this engine. Its size is dynamic when the engine's inputs
+    # are wider than the graph the range was found in.
     num_key_values = ctx.current_node.meta[NUM_SORT_KEY_VALUES]
     built = impl.topk.index_source_size(ctx, args[0])
-    if built is not None and built != num_key_values:
+    if built != num_key_values:
+        found = (
+            "cannot be found with a static size. If the Input shapes are wider than the "
+            "exported program, export it with matching dynamic dims"
+            if built is None
+            else f"gives positions in [0, {built})"
+        )
         raise RuntimeError(
             f"The keys of {name} were recorded to lie in [0, {num_key_values}), but the TopK "
-            f"layer that makes them gives positions in [0, {built}). To run the sort in "
-            'PyTorch, pass torch_executed_ops={"torch.ops.aten.sort.stable"}.'
+            f"layer that makes them {found}. To run the sort in PyTorch, pass "
+            'torch_executed_ops={"torch.ops.aten.sort.stable"}.'
         )
     values, indices = impl.topk.counting_sort(
         ctx,
