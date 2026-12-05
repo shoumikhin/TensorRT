@@ -64,6 +64,14 @@ if(EXISTS "${_torchtrt_repo_root}/core/runtime/TensorRTBindingNames.h")
     )
 endif()
 
+# The CompiledKernel plugin is at core/plugins/impl in the repository, and the released package ships
+# it at the same path below src/, which is on the include path above in both layouts.
+set(_compiled_kernel_plugin "${CMAKE_CURRENT_LIST_DIR}/../../core/plugins/impl/compiled_kernel_plugin.cpp")
+if(NOT EXISTS "${_compiled_kernel_plugin}")
+    set(_compiled_kernel_plugin "${_torchtrt_repo_root}/core/plugins/impl/compiled_kernel_plugin.cpp")
+endif()
+target_sources(executorch_trt_backend PRIVATE "${_compiled_kernel_plugin}")
+
 target_compile_definitions(executorch_trt_backend
     PUBLIC
         C10_USING_CUSTOM_GENERATED_MACROS

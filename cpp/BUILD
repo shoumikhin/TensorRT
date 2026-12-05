@@ -410,6 +410,7 @@ cc_library(
         ":tensorrt_executorch_shared_engine_key",
         ":tensorrt_executorch_shared_scratch_pool",
         ":tensorrt_executorch_weight_streaming_budget",
+        "//core/plugins:compiled_kernel_plugin",
     ] + select({
         ":linux_x86_64": [
             "@cuda//:cudart",

@@ -19,6 +19,9 @@
 #include "torch_tensorrt/executorch/TensorRTBindingNames.h"
 #include "torch_tensorrt/executorch/TensorRTBlobHeader.h"
 #include "torch_tensorrt/executorch/WeightStreamingBudget.h"
+#ifndef TORCH_TENSORRT_EXECUTORCH_LEAN_RUNTIME
+#include "core/plugins/impl/compiled_kernel_plugin.h"
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -358,6 +361,10 @@ nvinfer1::IRuntime* TensorRTBackend::shared_runtime() {
       // accumulating index_put, and their creators are only registered on request.
       // The lean library has no plugins, so a lean build cannot load such an engine.
       initLibNvInferPlugins(logger, "");
+      // Torch-TensorRT's own plugin, which runs its kernels that need more than 48 KiB of shared memory.
+      if (!torch_tensorrt::core::plugins::impl::registerCompiledKernelPlugin()) {
+        ET_LOG(Error, "TensorRTBackend: could not register the CompiledKernel plugin");
+      }
 #endif
     }
     runtime = nvinfer1::createInferRuntime(*logger);

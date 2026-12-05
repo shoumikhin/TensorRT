@@ -140,6 +140,7 @@ cc_library(
         "//core/util:prelude",
     ] + select({
         ":jetpack": [
+            ":compiled_kernel_plugin",
             "@tensorrt_l4t//:nvinfer",
             "@tensorrt_l4t//:nvinferplugin",
         ],
@@ -148,14 +149,17 @@ cc_library(
         ":rtx_win_x86_64": [],
         ":rtx_x86_64": [],
         ":sbsa": [
+            ":compiled_kernel_plugin",
             "@tensorrt_sbsa//:nvinfer",
             "@tensorrt_sbsa//:nvinferplugin",
         ],
         ":windows": [
+            ":compiled_kernel_plugin",
             "@tensorrt_win//:nvinfer",
             "@tensorrt_win//:nvinferplugin",
         ],
         "//conditions:default": [
+            ":compiled_kernel_plugin",
             "@tensorrt//:nvinfer",
             "@tensorrt//:nvinferplugin",
         ],
@@ -168,6 +172,41 @@ cc_library(
         "//conditions:default": ["@libtorch"],
     }),
     alwayslink = True,
+)
+
+# Depends on TensorRT and the CUDA runtime only, so that the ExecuTorch delegate, which runs without
+# PyTorch, can register the same plugin.
+cc_library(
+    name = "compiled_kernel_plugin",
+    srcs = ["impl/compiled_kernel_plugin.cpp"],
+    hdrs = ["impl/compiled_kernel_plugin.h"],
+    deps = select({
+        ":jetpack": [
+            "@cuda_l4t//:cudart",
+            "@tensorrt_l4t//:nvinfer",
+        ],
+        ":sbsa": [
+            "@cuda//:cudart",
+            "@tensorrt_sbsa//:nvinfer",
+        ],
+        ":windows": [
+            "@cuda_win//:cudart",
+            "@tensorrt_win//:nvinfer",
+        ],
+        "//conditions:default": [
+            "@cuda//:cudart",
+            "@tensorrt//:nvinfer",
+        ],
+    }),
+)
+
+# For the ExecuTorch delegate's CMake build.
+filegroup(
+    name = "compiled_kernel_plugin_sources",
+    srcs = [
+        "impl/compiled_kernel_plugin.cpp",
+        "impl/compiled_kernel_plugin.h",
+    ],
 )
 
 filegroup(
@@ -185,6 +224,7 @@ pkg_tar(
 filegroup(
     name = "impl_include_files",
     srcs = [
+        "impl/compiled_kernel_plugin.h",
         "impl/interpolate_plugin.h",
         "impl/normalize_plugin.h",
         "impl/scatter_add_plugin.h",

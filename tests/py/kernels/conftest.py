@@ -19,6 +19,12 @@ skip_no_qdp = pytest.mark.skipif(
     not torch_tensorrt.ENABLED_FEATURES.qdp_plugin,
     reason="TensorRT QDP plugin not available",
 )
+# The CompiledKernel plugin needs the CUDA 12.8 runtime, and TensorRT-RTX builds leave it out.
+skip_no_compiled_kernel = pytest.mark.skipif(
+    torch_tensorrt.ENABLED_FEATURES.tensorrt_rtx
+    or tuple(map(int, torch_tensorrt.__cuda_version__.split(".")[:2])) < (12, 8),
+    reason="this build of Torch-TensorRT has no CompiledKernel plugin",
+)
 
 
 def _has_module(*names: str) -> bool:
