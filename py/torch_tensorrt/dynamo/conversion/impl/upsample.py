@@ -115,7 +115,7 @@ def _antialias_taps(
     input index of each tap, its weight, and whether it is inside the output's window.
     The weights are computed in float64 if ``float64``, as ATen does for float64 inputs.
     """
-    # For float32 every step rounds like upsample_antialias::_compute_weights_span and
+    # Every step rounds like upsample_antialias::_compute_weights_span and
     # _compute_weights in ATen's cuda/UpSample.cuh, including the multiply-adds nvcc fuses
     # there (checked against PyTorch 2.16.0.dev20261111 with CUDA 13.2 and 13.4). For the
     # bilinear downscales that convert by default (see DEFAULT_MAX_ANTIALIAS_TAPS) the
