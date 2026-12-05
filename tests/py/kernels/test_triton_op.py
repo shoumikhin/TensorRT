@@ -17,6 +17,7 @@ from .conftest import (
     assert_ran_in_engine,
     compile_op,
     register_once,
+    skip_no_compiled_kernel,
     skip_no_cuda,
     skip_no_qdp,
     skip_no_triton,
@@ -236,7 +237,9 @@ def test_kernel_needing_too_much_shared_memory_stays_registered_but_is_not_lower
 def test_kernel_above_48_kib_of_shared_memory_needs_an_eager_fn(
     captured_registration, fresh_shared_mem_limits, monkeypatch, caplog, has_eager_fn
 ):
-    from torch_tensorrt.kernels import _common, _triton
+    from torch_tensorrt.kernels import _common, _native, _triton
+
+    monkeypatch.setattr(_native, "available", lambda: False)
 
     artifact = _triton.CompiledTritonArtifact(
         b"// ptx bytes",
@@ -971,13 +974,27 @@ class TestTritonOpIntegration:
         with torch.no_grad():
             torch.testing.assert_close(trt(a, b), a @ b)
 
-    def test_kernel_above_48_kib_of_shared_memory_stays_in_pytorch(self, compiled):
+    @pytest.mark.parametrize(
+        "plugin",
+        [
+            pytest.param(False, id="without_plugin"),
+            pytest.param(True, id="with_plugin", marks=skip_no_compiled_kernel),
+        ],
+    )
+    def test_kernel_above_48_kib_of_shared_memory_runs_in_tensorrt_only_through_the_plugin(
+        self, monkeypatch, compiled, plugin
+    ):
+        from torch_tensorrt.kernels import _native
+
+        if not plugin:
+            monkeypatch.setattr(_native, "available", lambda: False)
+        name = f"triton_big_tile_matmul_{'plugin' if plugin else 'aot'}"
 
         def meta(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
             return torch.empty_like(a)
 
         ttk.triton_op(
-            "ttk_test::triton_big_tile_matmul",
+            f"ttk_test::{name}",
             kernel=_ttk_big_tile_matmul_kernel,
             signature={"a_ptr": "*fp16", "b_ptr": "*fp16", "c_ptr": "*fp16"},
             constexprs={"BLOCK": 128},
@@ -993,7 +1010,7 @@ class TestTritonOpIntegration:
 
         class M(torch.nn.Module):
             def forward(self, a, b):
-                return torch.ops.ttk_test.triton_big_tile_matmul(a, b)
+                return getattr(torch.ops.ttk_test, name)(a, b)
 
         a, b = (torch.randn(128, 128, device="cuda", dtype=torch.float16) for _ in "ab")
         trt = torch_tensorrt.compile(
@@ -1001,10 +1018,13 @@ class TestTritonOpIntegration:
             inputs=[a, b],
             min_block_size=1,
         )
-        assert any(
-            node.op == "call_function" and "triton_big_tile_matmul" in str(node.target)
-            for node in trt.graph.nodes
-        ), "a kernel TensorRT cannot launch must stay a PyTorch call"
+        if plugin:
+            assert_ran_in_engine(trt, f"ttk_test::{name}")
+        else:
+            assert any(
+                node.op == "call_function" and name in str(node.target)
+                for node in trt.graph.nodes
+            ), "a kernel TensorRT cannot launch must stay a PyTorch call"
         with torch.no_grad():
             torch.testing.assert_close(trt(a, b), a @ b)
 

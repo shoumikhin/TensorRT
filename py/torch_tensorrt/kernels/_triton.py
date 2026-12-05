@@ -373,7 +373,7 @@ def validate_triton_config(
             f"({names}) but no extra_args_fn was given, so TensorRT would launch "
             "the kernel with no extra arguments and those scalars would read as "
             "zero. Pass extra_args_fn=lambda inputs, outputs: [...] returning "
-            "one trtp.SymInt32 per scalar."
+            "one int or shape expression per scalar."
         )
     if not layout.scalars and extra_args_fn is not None:
         raise ValueError(
@@ -461,15 +461,20 @@ def make_dtype_capability_validator(
     user_validator: Optional[Callable[..., bool]] = None,
     *,
     artifact: Optional[CompiledTritonArtifact] = None,
+    aot: bool = True,
 ) -> Callable[..., bool]:
-    """Check tensor dtypes and shared memory before Triton's compiled device target."""
+    """Check tensor dtypes and shared memory before Triton's compiled device target.
+
+    ``aot=False`` leaves out TensorRT's AOT shared memory limit, for a kernel the
+    ``CompiledKernel`` plugin launches.
+    """
     validate_dtypes = _common.make_dtype_capability_validator(
         op_name,
         "Triton",
         [param.dtype for param in layout.inputs],
         [param.dtype for param in layout.outputs],
         user_validator,
-        shared_mem=0 if artifact is None else artifact.shared_mem,
+        shared_mem=artifact.shared_mem if aot and artifact is not None else 0,
         read_limit=None if artifact is None else lambda: _max_shared_mem(artifact),
     )
     if artifact is None:

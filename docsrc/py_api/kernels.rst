@@ -252,7 +252,8 @@ a positive launch grid and a kernel that masks every load and store.
    multi-config autotuning and dtype specialization are not yet supported.
 
    A kernel that needs more dynamic shared memory than TensorRT allows it is
-   declined the same way (see :ref:`kernels_shared_memory_limit`). Fewer
+   declined the same way, unless Torch-TensorRT's ``CompiledKernel`` plugin
+   launches it (see :ref:`kernels_shared_memory_limit`). Fewer
    ``num_stages`` or smaller tiles reduce the requirement.
 
    Triton emits PTX at the ISA version of its own bundled ``ptxas``, which
@@ -466,6 +467,13 @@ the engine runs, and TensorRT gives no reason. The entry points check it:
   CUDA context. Static shared arrays from inline assembly change the exact
   limit, so give such a Triton kernel an ``eager_fn``. Without one, a kernel
   under 48 KiB but over its exact limit registers and then cannot run.
+* :func:`triton_op` with Torch-TensorRT's ``CompiledKernel`` plugin, which the
+  runtime library and the ExecuTorch delegate register: a kernel over 48 KiB
+  runs through this plugin instead of an AOT plugin. It opts the kernel in to
+  the shared memory it needs, so the kernel is lowered to TensorRT. A kernel
+  over the GPU's limit for a block fails registration with ``ValueError``.
+  Builds without the plugin, for a CUDA runtime older than 12.8 or for
+  TensorRT-RTX, follow the rule above.
 
 The exact limit is read with ``cuda-python``, once per kernel and GPU.
 ``triton_op`` and the engine build read it when a graph is converted or an

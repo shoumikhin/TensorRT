@@ -231,6 +231,20 @@ def triton_op(
     matches the order TensorRT passes tensor pointers and AOT extra args, so no
     PTX rewriting is needed.
 
+    TensorRT's AOT plugin launch gives a kernel at most 48 KiB of dynamic shared
+    memory. A kernel that needs more runs through Torch-TensorRT's own
+    ``CompiledKernel`` plugin instead, which its runtime library registers. Its
+    ``grid`` and ``extra_args_fn`` then get stand-ins for ``trtp.TensorDesc``
+    whose ``shape_expr`` supports ``numel()`` and whose dimensions support
+    ``is_fake``, ``is_constant`` and ``constant_value()``, and ``+``, ``-``,
+    ``*``, ``//``, ``trtp.cdiv``, ``trtp.max`` and ``trtp.min`` with the
+    dimension expression first, as in ``x + 1`` and ``trtp.cdiv(x, 64)``.
+    Return ints and these expressions themselves; a ``trtp.SymInt32`` wrapper
+    is not supported there.
+    Which path a kernel takes depends on the shared memory Triton gives it on
+    the current GPU, so callables written to this contract work on every GPU;
+    the AOT path accepts it too.
+
     Args:
         op_name: qualified op name ``"ns::name"``. After registration
             ``torch.ops.ns.name`` exists and is lowered to the QDP plugin
@@ -252,14 +266,14 @@ def triton_op(
             descriptors by ``extra_args_fn``.
         extra_args_fn: optional ``callable(inputs, outputs) -> list`` returning
             exactly one runtime argument per scalar signature entry. Every
-            value must be an ``int`` or ``trtp.SymInt32`` and every scalar
-            signature entry must be ``i32``. Omit if the kernel has no scalar
-            args.
+            value must be an ``int`` or a shape expression (on the AOT path
+            also a ``trtp.SymInt32``) and every scalar signature entry must be
+            ``i32``. Omit if the kernel has no scalar args.
         eager_fn: optional CUDA eager implementation registered on the torch
             op. Omit if the op is only used through ``torch_tensorrt.compile``
-            and its kernel fits in the shared memory TensorRT allows it, usually
-            48 KiB. A kernel that needs more is never lowered to TensorRT, so it
-            requires one.
+            and TensorRT can launch its kernel (see the shared memory note
+            below). A kernel TensorRT cannot launch is never lowered to
+            TensorRT, so it requires one.
         num_warps: warps per block for the compiled kernel, and hence the
             launch's threads-per-block. Defaults to Triton's own choice.
         num_stages: software pipelining depth. Defaults to Triton's own choice.
@@ -273,11 +287,14 @@ def triton_op(
         ValueError: if ``signature`` does not exactly match the kernel's runtime
             declaration order, does not follow the calling convention, has an
             unsupported type, disagrees with ``meta_fn``'s tensor arity, or has
-            no source for its scalar arguments.
+            no source for its scalar arguments; or if the kernel goes to the
+            ``CompiledKernel`` plugin and needs more shared memory than the GPU
+            allows a block.
         RuntimeError: if Triton's compiled launch metadata is incomplete or
             requires a feature the TensorRT AOT path cannot reproduce, or if
-            the kernel needs more than 48 KiB of shared memory and there is
-            no ``eager_fn``.
+            the kernel needs more than 48 KiB of shared memory, the
+            ``CompiledKernel`` plugin is not registered, and there is no
+            ``eager_fn``.
 
     .. note::
         Compilation targets the current CUDA device. Register inside
@@ -291,18 +308,20 @@ def triton_op(
         conversion time. Such inputs can fall back to PyTorch only when the
         surrounding partition and ``eager_fn`` permit it. A kernel that needs
         more shared memory than TensorRT allows plugin kernels, usually 48 KiB,
-        is declined too, and without an ``eager_fn`` it fails registration
-        instead when it needs more than 48 KiB. Static shared arrays from inline
+        is declined too,
+        unless it needs more than 48 KiB and the ``CompiledKernel`` plugin
+        launches it. Without the plugin and an ``eager_fn``, a kernel over
+        48 KiB fails registration instead. Static shared arrays from inline
         assembly change the limit, which registration does not see, so give
         such a kernel an ``eager_fn`` (see :ref:`kernels_shared_memory_limit`).
-        Multi-config
-        autotuning and dtype specialization are follow-up work.
+        Multi-config autotuning and dtype specialization are follow-up work.
     """
     _require_qdp_plugin()
 
     import tensorrt.plugin as trtp
+    import torch
 
-    from torch_tensorrt.kernels import _triton
+    from torch_tensorrt.kernels import _native, _triton
     from torch_tensorrt.kernels._register import (
         analyze_op_schema,
         register_precompiled_qdp_plugin,
@@ -340,6 +359,39 @@ def triton_op(
     artifact = _triton.compile_triton_to_ptx(
         kernel, signature, constexprs, num_warps=num_warps, num_stages=num_stages
     )
+    # The AOT launch cannot opt a kernel in to more than 48 KiB, and the plugin can.
+    if artifact.shared_mem > _common.AOT_MAX_SHARED_MEM and _native.available():
+        limit = torch.cuda.get_device_properties(
+            torch.cuda.current_device()
+        ).shared_memory_per_block_optin
+        if artifact.shared_mem > limit:
+            raise ValueError(
+                f"triton_op '{op_name}' needs {artifact.shared_mem} bytes of dynamic "
+                f"shared memory, but the GPU allows a block {limit} bytes. Use a "
+                "kernel configuration that needs less, for example fewer pipeline "
+                "stages or smaller tiles."
+            )
+        _native.register_triton_kernel(
+            _native.TritonKernelLaunch(op_name, artifact, layout, grid, extra_args_fn),
+            meta_fn,
+            eager_fn,
+            schema_info,
+            capability_validator=_triton.make_dtype_capability_validator(
+                op_name, layout, capability_validator, artifact=artifact, aot=False
+            ),
+            priority=priority,
+            supports_dynamic_shapes=supports_dynamic_shapes,
+        )
+        _LOGGER.info(
+            "triton_op '%s' registered for the %s plugin (kernel: %s, %d bytes of "
+            "shared memory)",
+            op_name,
+            _native.PLUGIN_NAME,
+            artifact.kernel_name,
+            artifact.shared_mem,
+        )
+        return
+
     # Triton keeps shared memory in one dynamic buffer, so the limit is 48 KiB
     # unless inline assembly adds static arrays. Conversion reads the exact limit,
     # because reading it here would create a CUDA context at registration.
