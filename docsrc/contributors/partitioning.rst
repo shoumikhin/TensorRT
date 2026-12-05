@@ -24,16 +24,17 @@ TensorRT?* A node is considered TensorRT-capable when **all** of the following h
 
 Nodes that fail any of these checks fall back to PyTorch execution.
 
-A stable sort that the counting sort converter takes must run in the engine of the topk,
-argmax or argmin that makes its keys, because the converter trusts the range of the keys only
-there. The fast partitioner refuses such a sort when one of those ops runs in PyTorch, and the
-hierarchical partitioner when one of them is placed on a backend other than TensorRT. Both give
-the splitter the sort and those ops as one fusion group, and refuse the sort when that group
-would read its own output through other nodes. The global partitioner has no fusion groups, so
-it checks after partitioning, and partitions again without a sort that it split from its keys.
-The resource partitioner keeps the group in one subgraph when it splits an engine, and
-``recompute_input_only_nodes`` does not copy such a sort. A new partitioner has to do the same:
-in an engine without those ops, the sort's validator refuses it and that engine fails to build.
+A stable sort that the counting sort converter takes must run in the engine of the ops that
+make its keys, from the topk, argmax or argmin up to the sort, because the converter checks the
+range of the keys against them. The fast partitioner refuses such a sort when one of those ops runs
+in PyTorch, and the hierarchical partitioner when one of them is placed on a backend other than
+TensorRT. Both give the splitter the sort and those ops as one fusion group, and refuse the sort
+when that group would read its own output through other nodes. The global partitioner has no
+fusion groups, so it checks after partitioning, and partitions again without a sort that it split
+from its keys. The resource partitioner keeps the group in one subgraph when it splits an engine,
+and ``recompute_input_only_nodes`` does not copy such a sort. A new partitioner has to do the
+same: in an engine without those ops, the sort's validator refuses it and that engine fails to
+build.
 
 The Validator System
 ^^^^^^^^^^^^^^^^^^^^^
