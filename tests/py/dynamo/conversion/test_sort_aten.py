@@ -857,6 +857,52 @@ class TestSortStableValidator(unittest.TestCase):
         )
         self.assertLessEqual(group, hierarchical.fusions[node])
 
+    def test_sort_whose_group_reads_itself(self):
+        # The size tokens * 2 puts both reshapes in one fusion group of the splitter. The softmax
+        # outside TensorRT reads the topk and feeds one reshape, so a group that also holds the
+        # sort's topk would wait for itself. The sort runs in PyTorch instead.
+        class Routing(nn.Module):
+            def forward(self, scores):
+                weights, experts = torch.topk(scores, 2)
+                tokens = scores.shape[0]
+                weights = torch.softmax(weights, -1).reshape(tokens * 2)
+                return experts.reshape(tokens * 2).argsort(stable=True), weights
+
+        def lowered():
+            ep = torch.export.export(
+                Routing(),
+                (torch.randn(4, 8),),
+                dynamic_shapes={
+                    "scores": {0: torch.export.Dim("tokens", min=2, max=64)}
+                },
+            )
+            return post_lowering(
+                ep.run_decompositions(get_decompositions(False)).module(),
+                CompilationSettings(),
+            )
+
+        softmax = torch.ops.aten._softmax.default
+        fast, _ = partitioning.fast_partition(
+            lowered(), min_block_size=1, torch_executed_ops={softmax}
+        )
+        hierarchical, _ = partitioning.hierarchical_adjacency_partition(
+            lowered(),
+            min_block_size=1,
+            backend_support_map={
+                "inductor": {softmax},
+                "tensorrt": DYNAMO_CONVERTERS.keys(),
+            },
+            backend_priority=["inductor", "tensorrt"],
+        )
+        for partitioned in (fast, hierarchical):
+            placed = [
+                "_run_on_acc_" in name
+                for name, sub in partitioned.named_children()
+                for n in sub.graph.nodes
+                if n.target is torch.ops.aten.sort.stable
+            ]
+            self.assertEqual(placed, [False])
+
     def test_two_sorts_of_the_same_keys(self):
         # Both groups hold the topk, so they are joined into one.
         def keys(x):

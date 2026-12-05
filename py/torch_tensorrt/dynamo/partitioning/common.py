@@ -177,18 +177,56 @@ def sort_keys_supported(
 def add_sort_key_fusions(
     fusions: Dict[torch.fx.Node, Set[torch.fx.Node]],
     nodes: Iterable[torch.fx.Node],
-) -> None:
+) -> Set[torch.fx.Node]:
     """Makes the sort_key_group of each of ``nodes`` a fusion group of the splitter, joined with
     the groups it shares a node with, so that the splitter puts it in one subgraph.
 
-    sort_keys_supported leaves a sort in ``nodes`` only with all its key ops.
+    sort_keys_supported leaves a sort in ``nodes`` only with all its key ops. Returns the sorts,
+    with the getitems that read them, whose joined group would wait for itself; the caller
+    keeps them out of TensorRT.
     """
+    refused: Set[torch.fx.Node] = set()
+    order: Dict[torch.fx.Node, int] = {}
     for node in nodes:
         group = sort_key_group(node)
-        if group is not None:
-            group = group.union(*(fusions[n] for n in group if n in fusions))
-            for n in group:
-                fusions[n] = group
+        if group is None:
+            continue
+        group = group.union(*(fusions[n] for n in group if n in fusions))
+        order = order or {n: i for i, n in enumerate(node.graph.nodes)}
+        if _reads_itself(group, order):
+            logger.debug(
+                f"The fusion group of {node.name} and the ops that make its keys would read "
+                "its own output through other nodes, so aten.sort.stable will not be converted."
+            )
+            refused.add(node)
+            refused.update(u for u in node.users if u.target is operator.getitem)
+            continue
+        for n in group:
+            fusions[n] = group
+    return refused
+
+
+def _reads_itself(group: Set[torch.fx.Node], order: Dict[torch.fx.Node, int]) -> bool:
+    """Whether a node outside ``group`` that ``group`` reads also reads ``group``.
+
+    The splitter cannot place such a group, since it would wait for itself. A path through
+    another fusion group needs no check: it would also leave that group and come back to it,
+    which the splitter's own groups absorb and an earlier sort group was refused for.
+    """
+    first = min(order[n] for n in group)
+    stack = [i for n in group for i in n.all_input_nodes if i not in group]
+    seen = set()
+    while stack:
+        node = stack.pop()
+        if node in group:
+            return True
+        if node in seen:
+            continue
+        seen.add(node)
+        # Nodes come in graph order, so a node before the whole group reads none of it.
+        if order[node] > first:
+            stack.extend(node.all_input_nodes)
+    return False
 
 
 def sorts_split_from_keys(

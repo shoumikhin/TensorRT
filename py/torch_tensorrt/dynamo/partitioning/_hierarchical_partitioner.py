@@ -216,10 +216,12 @@ class HierarchicalAdjacencyPartitioner(_SplitterBase):  # type: ignore
         else:
             self.fusions = FxNetAccFusionsFinder(module, set(self.acc_nodes))()
         # A converted stable sort stays in the TensorRT block of the ops that make its keys.
-        add_sort_key_fusions(
+        for node in add_sort_key_fusions(
             self.fusions,
             (n for n in self.acc_nodes if n.backend == TRT_BACKEND_NAME),
-        )
+        ):
+            self.acc_nodes.remove(node)
+            node.backend = NON_ACC_BACKEND_NAME
 
         # Modify deps to add more deps for fused nodes
         self.deps = self.find_deps()

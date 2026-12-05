@@ -303,7 +303,7 @@ class TRTPartitioner(_SplitterBase):  # type: ignore
             else:
                 self.fusions = FxNetAccFusionsFinder(module, set(self.acc_nodes))()
             # A converted stable sort stays in the engine of the ops that make its keys.
-            add_sort_key_fusions(self.fusions, self.acc_nodes)
+            self.acc_nodes -= add_sort_key_fusions(self.fusions, self.acc_nodes)
 
             # Modify deps to add more deps for fused nodes
             self.deps = self.find_deps()
