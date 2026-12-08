@@ -5766,8 +5766,8 @@ def quantized_grouped_mm_unsupported(
 
     pointer = "*bf16" if mat1_val.dtype == torch.bfloat16 else "*fp16"
     kernel = (pointer, nvfp4, weight_val.shape[0], k, weight_val.shape[1], indexed)
-    failed: Dict[Tuple[Any, ...], str] = _per_compile(
-        _quantized_grouped_mm_kernel_failed, settings, dict
+    failed: Dict[Tuple[Any, ...], str] = validator_state(
+        node, "quantized_grouped_mm_kernel_failed", dict
     )
     if kernel not in failed:
         try:
@@ -5777,14 +5777,10 @@ def quantized_grouped_mm_unsupported(
     return failed.get(kernel)
 
 
-# Like _grouped_mm_kernel_failed, for the packed-weight kernel.
-_quantized_grouped_mm_kernel_failed: Dict[int, Dict[Tuple[Any, ...], str]] = {}
-
-
 def warn_quantized_grouped_mm_unused(
-    settings: CompilationSettings, name: str, reason: str, consequence: str
+    node: Node, name: str, reason: str, consequence: str
 ) -> None:
-    warned = _per_compile(_grouped_mm_kernel_warned, settings, set)
+    warned: Set[str] = validator_state(node, "quantized_grouped_mm_warned", set)
     if f"{name}: {reason}" in warned:
         return
     warned.add(f"{name}: {reason}")
@@ -5806,7 +5802,7 @@ def quantized_grouped_mm_validator(
     if reason is None:
         return True
     warn_quantized_grouped_mm_unused(
-        settings, node.name, reason, "It runs in PyTorch instead."
+        node, node.name, reason, "It runs in PyTorch instead."
     )
     return False
 

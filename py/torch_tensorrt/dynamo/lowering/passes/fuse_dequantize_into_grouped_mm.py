@@ -92,7 +92,7 @@ def _kernel_takes(
         for arg in fused.args[1:-1]
     )
     warn_quantized_grouped_mm_unused(
-        settings,
+        fused,
         original.name,
         reason,
         (
