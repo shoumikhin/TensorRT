@@ -533,6 +533,112 @@ Graph Partitioning
        ``antialias=True``) in TensorRT instead of PyTorch, so it does not split the
        graph. Only static input and output heights and widths and floating-point
        inputs are converted. Some sizes run slower than in PyTorch, so measure it.
+   * - ``grouped_mm_kernel``
+     - ``False``
+     - Run ``aten._grouped_mm``, the grouped matrix multiply of mixture-of-experts
+       layers, in TensorRT with a grouped GEMM kernel that computes only each row's own
+       group. Large layers then skip the dense lowering's extra work, and a dynamic
+       row count stays in TensorRT instead of splitting the graph, so a
+       mixture-of-experts program can build as one engine.
+       The cost: the kernel is a TensorRT plugin compiled with Triton when the engine
+       is built, and its PTX is stored in the engine, so the engine needs a CUDA driver
+       at least as new as the build machine's. It takes ops with bfloat16 or float16
+       matrices, int32 offsets, no bias, ``out_dtype`` unset or equal to the input
+       dtype, more than one group or a dynamic row count, static K, N and group
+       count, and K and N that are multiples of 8, on GPUs with compute capability
+       8.0 or newer, with TensorRT plugins, Triton 3.5 or newer (3.7 or newer at
+       compute capability 11.0, Jetson
+       Thor, whose code the ptxas of older releases cannot build) and cuda-python
+       installed (cuda-python reads the driver's PTX limit). It is not used for hardware-compatible engines or when cross-compiling for Windows. When the
+       GPU, the installed packages or these settings rule it out, a warning says why.
+       Refitting such a program converts it again, so it needs Triton and
+       cuda-python, as the build does.
+       With K and N multiples of 8 every row is 16-byte aligned, as PyTorch's
+       ``aten._grouped_mm`` also requires. The matrices and the output must also start
+       16-byte aligned: a misaligned engine input, such as a view that starts inside a
+       row, fails with a CUDA misaligned address error that leaves the CUDA context
+       unusable.
+       On GPUs with compute capability 9.0 or newer it uses sm_80 instructions, the
+       same code as on A100, except at compute capability 11.0 (Jetson Thor), where it
+       uses the GPU's own ``tcgen05`` instructions. On any GPU, A100 included, it can be
+       slower than PyTorch's grouped matrix multiply at large row counts, so measure it.
+       When the weight is the output of ``tensorrt.dequantize_nvfp4_experts`` or
+       ``tensorrt.dequantize_mxfp8_experts`` (expert weights kept in NVFP4 or MXFP8, see
+       :ref:`quantized_experts`), a second kernel reads the packed weights, so the
+       engine stores them packed rather than as 16-bit weights. It also takes a batched
+       matrix multiply of gathered expert weights, ``torch.bmm(weight[index],
+       x.unsqueeze(-1))`` with a 2-D ``x``. It needs constant packed weights, bfloat16
+       or float16 matrices, static K, N and group count, K a multiple of 64 for NVFP4 or
+       128 for MXFP8, and int32 offsets or an int32 or int64 index; N can be any size.
+       It computes each row with CUDA cores, not tensor cores, so with many rows per
+       expert it can be slower than the 16-bit kernel; measure it. Below compute
+       capability 10.0 it builds code for the GPU itself, and from 10.0 on, Jetson Thor
+       included, sm_80 code. A pair it does not take keeps its dequantize, which is
+       folded into 16-bit weights when the engine is built if the packed weights are
+       constants, and a warning says why. Other ops use the dense lowering and
+       ``grouped_mm_dense_max_macs``.
+   * - ``grouped_mm_dense_max_macs``
+     - ``None``
+     - Leave ``aten._grouped_mm``, the grouped matrix multiply of mixture-of-experts
+       layers, to PyTorch when its TensorRT lowering would do more than this many
+       multiply-adds (groups * rows * K * N). That lowering multiplies every row by
+       every group's weight, while PyTorch computes only each row's own group.
+       It applies only to ops the grouped GEMM kernel does not take (see
+       ``grouped_mm_kernel``).
+       ``None`` turns the limit off. The limit does not apply to an op with one group,
+       under ``require_full_compilation=True``, or in
+       ``convert_exported_program_to_serialized_trt_engine``, which cannot leave an
+       operator to PyTorch. ``torch.compile`` turns ``require_full_compilation`` off, so
+       there only ``None`` keeps such an op in TensorRT. The dense lowering handles
+       static shapes only, so it never takes such an op with a dynamic row count,
+       whatever this is: the op then runs in PyTorch, or the compile fails where no
+       operator can be left to PyTorch. Keep ``None``
+       where the op cannot run outside TensorRT: an ExecuTorch save without a
+       partitioner that takes it (such as the CUDA partitioner) stops with a missing
+       out variant, and where PyTorch has no fast kernel for it (such as float32, or
+       bfloat16 on an A100) it copies the group offsets to the host,
+       so the module cannot be captured whole by CUDA graphs. Above ``2**38`` the
+       dense lowering was slower than PyTorch in every case measured on H100 and A100.
+       With ``assume_dynamic_shape_support=True``, earlier releases converted an op
+       with a dynamic row count by pinning it to the example size. A program saved
+       that way cannot be refitted; compile it again.
+   * - ``decode_attention_kernel``
+     - ``False``
+     - Run ``aten.scaled_dot_product_attention`` with a single query row, the
+       attention of a decoding step, with a split attention kernel. It reads the key
+       and value cache once, in parallel chunks, and skips cache rows that the mask
+       sets to ``-inf`` for every query head, such as the empty end of a static cache.
+       The cost: the kernel is a pair of TensorRT plugins compiled with Triton when the
+       engine is built, and their PTX is stored in the engine, so the engine needs a
+       CUDA driver at least as new as the build machine's. It takes ops with a static
+       query length of 1, bfloat16 or float16 query, key and value, static head counts
+       and head size, no dropout, ``is_causal=False``, and no mask, a bool mask
+       (``True`` keeps a key, as in PyTorch) or a float32, float16 or bfloat16
+       additive mask, broadcast at most over the batch and the query heads. The
+       batch and the cache length may be dynamic. It needs a GPU
+       with compute capability 8.0 or newer, TensorRT plugins, Triton 3.5 or newer
+       (3.7 or newer at compute capability 11.0, Jetson Thor) and cuda-python. It is
+       not used for hardware-compatible engines or when cross-compiling for Windows.
+       When the GPU, the installed packages or these settings rule it out, a warning
+       says why. Other attention ops are converted as before.
+   * - ``matrix_vector_kernel``
+     - ``False``
+     - Run ``aten.linear`` with one to 16 rows, such as a projection in a decoding step,
+       with a matrix vector kernel. With so few rows the work is reading the weight once;
+       the kernel spreads that read over the whole GPU, which TensorRT's matrix multiply
+       does not do for one row. It also merges linear ops that read the same input with
+       constant weights and no bias into one, such as the query, key and value
+       projections of an attention layer, so the weights are read by fewer, larger
+       kernels. The cost: the kernel is a TensorRT plugin compiled with Triton when the
+       engine is built, and its PTX is stored in the engine, so the engine needs a CUDA
+       driver at least as new as the build machine's. It takes ops with a bfloat16 or
+       float16 input of static shape with at most 16 rows, a constant weight and bias (if
+       any) of the same dtype, and a K that is a multiple of 16, on GPUs with compute
+       capability 8.0 or newer, with TensorRT plugins, Triton 3.5 or newer and
+       cuda-python installed. It is not used for hardware-compatible engines or when
+       cross-compiling for Windows. When the GPU, the installed packages or these
+       settings rule it out, a warning says why. Other linear ops are converted as
+       before.
    * - ``replace_interleave_stack_with_cat``
      - ``False``
      - Write a stack whose only user is a reshape that merges the new axis into a
@@ -650,7 +756,8 @@ rebuilt from scratch:
 ``fold_shared_kv_attention``, ``store_repeated_constants_once``,
 ``deduplicate_weights``, ``build_route``,
 ``fallback_pytorch_plugin_ops``, ``collapse_high_rank_permutes``,
-``convert_antialiased_resize``, ``replace_interleave_stack_with_cat``.
+``convert_antialiased_resize``, ``grouped_mm_kernel``, ``grouped_mm_dense_max_macs``,
+``decode_attention_kernel``, ``matrix_vector_kernel``, ``replace_interleave_stack_with_cat``.
 On TensorRT older than 10.14, ``strip_engine_weights`` also invalidates cached engines.
 
 Settings not in this list (e.g., ``dryrun`` and ``pass_through_build_failures``)
